@@ -1,6 +1,14 @@
 # MCP Application & IDE Screenshot Server
 
-A Windows-focused Model Context Protocol (MCP) server for capturing application windows, IDEs, monitors, and screen regions for visual debugging. It uses `PrintWindow` for background capture and MSS for foreground screen capture. Capture is fast—typically tens of milliseconds—but depends on the selected mode, window type, and image format.
+Capture monitors and screen regions through MCP on Windows, macOS and Linux (X11). Windows also supports application and IDE windows through `PrintWindow` and MSS.
+
+| Desktop | Available tools | Requirements |
+| --- | --- | --- |
+| Windows | All seven | Interactive desktop; ShareX only for its workflow tool |
+| macOS | `capture_screen`, `capture_region` | Grant the host application Screen Recording access and restart it |
+| Linux | `capture_screen`, `capture_region` | Accessible X11 session with `DISPLAY` set. Native Wayland capture is unsupported. |
+
+For low latency, keep the server running and request just the region you need with `format="jpeg", quality=80`. PNG remains the lossless default for text. Faster PNG and WebP encoding can increase response sizes.
 
 ## Install and run
 
@@ -31,7 +39,7 @@ Capture tools return a JSON metadata string followed by an MCP image. Metadata i
 
 ## Security and configuration
 
-The server does not expose windows belonging to password managers by default. These environment variables configure its boundaries:
+Window selection excludes known password managers by default. Process filters do not redact pixels in screen, region, foreground or ShareX captures. Only connect trusted clients. These environment variables apply to Windows tools:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |

@@ -1,15 +1,15 @@
 [project]
 name = "mcp-app-screenshot"
 version = "0.2.0"
-description = "Windows MCP server for secure application, screen, and IDE screenshots."
+description = "MCP desktop screenshots with application and IDE capture on Windows."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 dependencies = [
-    "mcp[cli]>=1.2.0,<2",
-    "mss>=9.0.1",
+    "mcp[cli]>=1.12.0,<2",
+    "mss>=10.2.0",
     "pillow>=10.0.0",
-    "psutil>=5.9.0",
+    "psutil>=5.9.0; sys_platform == 'win32'",
     "pywin32>=306; sys_platform == 'win32'",
 ]
 
