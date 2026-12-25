@@ -3,23 +3,25 @@ import io
 import json
 import os
 import subprocess
+import sys
 import time
 from typing import List, Optional
 
 import mss
-import psutil
-import win32con
-import win32gui
-import win32process
-import win32ui
 from PIL import Image as PILImage
 from mcp.server.fastmcp import FastMCP, Image
 
-# Ensure high-DPI awareness on Windows 10/11 so screenshots aren't cropped or scaled blurry
-try:
-    ctypes.windll.shcore.SetProcessDpiAwareness(2)  # PROCESS_PER_MONITOR_DPI_AWARE
-except Exception:
-    ctypes.windll.user32.SetProcessDPIAware()
+if sys.platform == "win32":
+    import psutil
+    import win32con
+    import win32gui
+    import win32process
+    import win32ui
+
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except (AttributeError, OSError):
+        ctypes.windll.user32.SetProcessDPIAware()
 
 mcp = FastMCP("AppScreenshotServer")
 
@@ -244,7 +246,7 @@ def _is_blank_frame(img: PILImage.Image) -> bool:
     """Returns True for empty or fully black PrintWindow output."""
     if img.width <= 0 or img.height <= 0:
         return True
-    extrema = img.convert("RGB").getextrema()
+    extrema = (img if img.mode == "RGB" else img.convert("RGB")).getextrema()
     return all(channel_maximum == 0 for _, channel_maximum in extrema)
 
 
@@ -402,9 +404,7 @@ def _capture_hwnd_foreground_mss(
         if monitor_region["width"] <= 0 or monitor_region["height"] <= 0:
             raise ValueError("The target window has invalid screen bounds.")
 
-        with mss.mss() as sct:
-            sct_img = sct.grab(monitor_region)
-            return PILImage.frombytes("RGB", sct_img.size, sct_img.bgra, "raw", "BGRX")
+        return _capture_mss_region(monitor_region)
     finally:
         if input_attached:
             try:
@@ -450,26 +450,16 @@ def _resize_to_fit(
     return pil_img.resize(final_size, PILImage.Resampling.LANCZOS)
 
 
-def _pil_to_mcp_image(
-    pil_img: PILImage.Image,
-    max_width: int = 1568,
-    max_height: int = 1568,
-    format: str = "png",
-    quality: int = 80,
-) -> Image:
-    """Resizes and encodes a PIL image for a FastMCP image response."""
-    normalized_format = _validate_image_options(max_width, max_height, format, quality)
-    resized_img = _resize_to_fit(pil_img, max_width, max_height)
+def _pil_to_mcp_image(image: PILImage.Image, format: str, quality: int) -> Image:
+    """Encode an already sized RGB capture using validated options."""
     buffer = io.BytesIO()
-    if normalized_format == "png":
-        resized_img.save(buffer, format="PNG")
+    if format == "png":
+        image.save(buffer, format="PNG", compress_level=1)
+    elif format == "webp":
+        image.save(buffer, format="WEBP", quality=quality, method=0)
     else:
-        resized_img.convert("RGB").save(
-            buffer,
-            format=normalized_format.upper(),
-            quality=quality,
-        )
-    return Image(data=buffer.getvalue(), format=normalized_format)
+        image.save(buffer, format="JPEG", quality=quality)
+    return Image(data=buffer.getvalue(), format=format)
 
 
 def _save_pil_image(pil_img: PILImage.Image, save_path: str, quality: int) -> None:
@@ -587,17 +577,10 @@ def _capture_application_window_data(
             raise ValueError(f"Unable to save screenshot: {error}") from None
 
     metadata = _capture_metadata(window, original_size, resized_img.size, mode_used)
-    image = _pil_to_mcp_image(
-        resized_img,
-        max_width=max_width,
-        max_height=max_height,
-        format=normalized_format,
-        quality=quality,
-    )
+    image = _pil_to_mcp_image(resized_img, normalized_format, quality)
     return metadata, image
 
 
-@mcp.tool()
 def list_open_windows() -> List[dict]:
     """
     Lists all visible open windows with their window titles, process names (e.g. Code.exe),
@@ -606,7 +589,6 @@ def list_open_windows() -> List[dict]:
     return _get_visible_windows()
 
 
-@mcp.tool()
 def capture_application_window(
     target: str = "",
     mode: str = "background",
@@ -653,7 +635,6 @@ def capture_application_window(
     return [metadata, image]
 
 
-@mcp.tool()
 def capture_ide_and_app(
     ide_target: str = "Code.exe",
     app_target: str = "",
@@ -703,7 +684,7 @@ def capture_ide_and_app(
 def _capture_mss_region(region: dict) -> PILImage.Image:
     """Captures an MSS region and returns it as a PIL RGB image."""
     try:
-        with mss.mss() as sct:
+        with mss.MSS() as sct:
             screenshot = sct.grab(region)
             return PILImage.frombytes("RGB", screenshot.size, screenshot.bgra, "raw", "BGRX")
     except Exception as error:
@@ -719,7 +700,6 @@ def _screen_capture_result(
     quality: int,
 ) -> List[object]:
     """Creates a metadata/image response for a screen or region capture."""
-    normalized_format = _validate_image_options(max_width, max_height, format, quality)
     resized = _resize_to_fit(image, max_width, max_height)
     metadata = json.dumps(
         {
@@ -732,19 +712,9 @@ def _screen_capture_result(
             "mode_used": "screen",
         }
     )
-    return [
-        metadata,
-        _pil_to_mcp_image(
-            resized,
-            max_width=max_width,
-            max_height=max_height,
-            format=normalized_format,
-            quality=quality,
-        ),
-    ]
+    return [metadata, _pil_to_mcp_image(resized, format, quality)]
 
 
-@mcp.tool()
 def capture_screen(
     monitor: int = 0,
     max_width: int = 1568,
@@ -757,7 +727,8 @@ def capture_screen(
     if delay_ms < 0:
         raise ValueError("delay_ms must be zero or greater.")
     try:
-        with mss.mss() as sct:
+        format = _validate_image_options(max_width, max_height, format, quality)
+        with mss.MSS() as sct:
             if not isinstance(monitor, int) or monitor < 0 or monitor >= len(sct.monitors):
                 raise ValueError("monitor must be 0 (all screens) or a valid monitor number.")
             if delay_ms:
@@ -774,7 +745,6 @@ def capture_screen(
     )
 
 
-@mcp.tool()
 def capture_region(
     left: int,
     top: int,
@@ -789,6 +759,7 @@ def capture_region(
     """Captures an arbitrary rectangular region of the virtual desktop."""
     if width <= 0 or height <= 0:
         raise ValueError("width and height must be positive integers.")
+    format = _validate_image_options(max_width, max_height, format, quality)
     if delay_ms < 0:
         raise ValueError("delay_ms must be zero or greater.")
     if delay_ms:
@@ -801,7 +772,6 @@ def capture_region(
     )
 
 
-@mcp.tool()
 def wait_for_window(target: str, timeout_s: float = 10) -> dict:
     """Waits for an allowed visible window and returns its description."""
     if not target:
@@ -817,7 +787,6 @@ def wait_for_window(target: str, timeout_s: float = 10) -> dict:
     raise ValueError(f"Timed out after {timeout_s:g} seconds waiting for window '{target}'.")
 
 
-@mcp.tool()
 def trigger_sharex_workflow(
     workflow_name: str = "ActiveWindow",
 ) -> str:
@@ -843,6 +812,17 @@ def trigger_sharex_workflow(
     except OSError as error:
         raise ValueError(f"Unable to start ShareX: {error}.") from None
     return f"Triggered ShareX command: {' '.join(cmd)}"
+
+
+# FastMCP images belong in MCP content; a second JSON serialization fails.
+mcp.add_tool(capture_screen, structured_output=False)
+mcp.add_tool(capture_region, structured_output=False)
+if sys.platform == "win32":
+    mcp.add_tool(list_open_windows)
+    mcp.add_tool(capture_application_window, structured_output=False)
+    mcp.add_tool(capture_ide_and_app, structured_output=False)
+    mcp.add_tool(wait_for_window)
+    mcp.add_tool(trigger_sharex_workflow)
 
 
 def main() -> None:

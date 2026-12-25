@@ -1,11 +1,47 @@
 """Unit tests for selection and security helpers without real application windows."""
 
+import asyncio
+import base64
+import io
+import json
 import os
+import sys
 
 import pytest
 from PIL import Image
 
 import server
+
+
+def test_platform_tools():
+    expected = {"capture_region", "capture_screen"}
+    if sys.platform == "win32":
+        expected.update({
+            "list_open_windows", "capture_application_window", "capture_ide_and_app",
+            "wait_for_window", "trigger_sharex_workflow",
+        })
+    assert {tool.name for tool in asyncio.run(server.mcp.list_tools())} == expected
+
+
+@pytest.mark.parametrize("fmt", ["png", "jpeg", "webp"])
+def test_mcp_image(monkeypatch, fmt):
+    monkeypatch.setattr(server, "_capture_mss_region", lambda _: Image.new("RGB", (16, 8), "red"))
+    args = dict(left=-16, top=0, width=16, height=8, max_width=8, format=fmt)
+    metadata, image = asyncio.run(server.mcp.call_tool("capture_region", args))
+    assert json.loads(metadata.text)["final_size"] == {"width": 8, "height": 4}
+    assert image.mimeType == f"image/{fmt}"
+    with Image.open(io.BytesIO(base64.b64decode(image.data))) as decoded:
+        decoded.load()
+        assert decoded.size == (8, 4)
+        assert decoded.format == fmt.upper()
+        if fmt == "png":
+            assert decoded.getpixel((0, 0)) == (255, 0, 0)
+
+
+def test_invalid_options_before_capture(monkeypatch):
+    monkeypatch.setattr(server, "_capture_mss_region", lambda _: pytest.fail("captured pixels"))
+    with pytest.raises(ValueError, match="quality"):
+        server.capture_region(0, 0, 1, 1, quality=0)
 
 
 def _window(
@@ -67,6 +103,7 @@ def test_process_allow_and_block_filters(monkeypatch: pytest.MonkeyPatch) -> Non
     assert not server._is_process_allowed("CODE.exe")
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 enumeration")
 def test_visible_window_filter_excludes_disallowed_processes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
